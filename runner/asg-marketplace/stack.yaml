@@ -1,0 +1,304 @@
+Description: >-
+  Nuon runner for an AWS Marketplace install. One template for every buyer: install
+  identity arrives as stack parameters, and the instance pulls its image from the
+  registry named by RunnerImage instead of downloading a binary.
+
+Parameters:
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  RunnerEgressGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  InstallId:
+    Type: String
+    AllowedPattern: "^[a-z0-9-]{1,64}$"
+  RunnerId:
+    Type: String
+    AllowedPattern: "^[a-z0-9-]{1,64}$"
+  RunnerApiUrl:
+    Type: String
+  RunnerImage:
+    Type: String
+    Description: Image that contains the runner binary at /bin/runner.
+    AllowedPattern: "^.+\\.dkr\\.ecr\\..+\\.amazonaws\\.com/.+:.+$"
+  RunnerEnvVars:
+    Type: String
+    Default: ""
+  InstanceType:
+    Type: String
+    Default: t3.medium
+  RootVolumeSize:
+    Type: Number
+    Default: 100
+    MinValue: 30
+    MaxValue: 200
+
+Conditions:
+  HasRunnerEnvVars:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: RunnerEnvVars
+          - ""
+
+Resources:
+  RunnerAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MaxBatchSize: 1
+        MinInstancesInService: 0
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref RunnerLaunchTemplate
+        Version: !GetAtt RunnerLaunchTemplate.LatestVersionNumber
+      MaxSize: "1"
+      MinSize: "1"
+      VPCZoneIdentifier:
+        - !Ref SubnetId
+      Tags:
+        - Key: Name
+          Value: !Sub "${RunnerId}-runner"
+          PropagateAtLaunch: false
+
+  RunnerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${AWS::StackName}--runner-profile"
+      Roles:
+        - !Ref RunnerInstanceRole
+
+  RunnerInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${RunnerId}-runner-instance"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: RunnerInstanceAssumeRolePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AssumeInstallScopedRoles
+                Effect: Allow
+                Action:
+                  - sts:AssumeRole
+                  - sts:TagSession
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${InstallId}-*"
+        - PolicyName: RunnerInstanceLogsPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogGroup
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:runner-${RunnerId}"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:runner-${RunnerId}:*"
+              - Sid: DenyLogDeletion
+                Effect: Deny
+                Action:
+                  - logs:DeleteLogGroup
+                  - logs:DeleteLogStream
+                  - logs:DeleteRetentionPolicy
+                Resource: "*"
+        - PolicyName: RunnerInstanceReadPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # DescribeTags and the autoscaling reads accept no resource ARN.
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeTags
+                  - autoscaling:DescribeAutoScalingGroups
+                  - autoscaling:DescribeAutoScalingInstances
+                Resource: "*"
+        - PolicyName: RunnerImagePull
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource: "*"
+      Tags:
+        - Key: runner.nuon.co/id
+          Value: !Ref RunnerId
+        - Key: install.nuon.co/id
+          Value: !Ref InstallId
+
+  RunnerInstanceRoleSelfLifecyclePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${RunnerId}-runner-self-lifecycle"
+      Roles:
+        - !Ref RunnerInstanceRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - autoscaling:StartInstanceRefresh
+              - autoscaling:DescribeInstanceRefreshes
+            Resource: !Sub "arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${RunnerAutoScalingGroup}"
+
+  RunnerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${AWS::StackName}-runner"
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        ImageId: "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref RunnerInstanceProfile
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: !Ref RootVolumeSize
+              VolumeType: gp3
+              DeleteOnTermination: true
+              Encrypted: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: false
+            DeleteOnTermination: true
+            Groups:
+              - !Ref RunnerEgressGroupId
+            SubnetId: !Ref SubnetId
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub "${RunnerId}-runner-instance"
+              - Key: nuon_runner_id
+                Value: !Ref RunnerId
+              - Key: runner.nuon.co/id
+                Value: !Ref RunnerId
+              - Key: nuon_runner_api_url
+                Value: !Ref RunnerApiUrl
+              - Key: install.nuon.co/id
+                Value: !Ref InstallId
+        UserData:
+          Fn::Base64:
+            Fn::Join:
+              - ""
+              - - |
+                  #!/bin/bash
+                  set -euxo pipefail
+                  nohup bash -c 'sleep 900; /sbin/shutdown -h now "nuon marketplace bootstrap deadline"' >/dev/null 2>&1 &
+                  SHUTDOWN_PID=$!
+                  disown "$SHUTDOWN_PID" || true
+                  dnf install -y docker jq
+                  systemctl enable --now docker
+                  id runner >/dev/null 2>&1 || useradd runner -G docker -d /opt/nuon/runner
+                  usermod -a -G docker runner
+                  mkdir -p /opt/nuon/runner/bin /var/log/nuon-runner-mng
+                - !If
+                  - HasRunnerEnvVars
+                  - Fn::Sub: |
+                      cat >> /opt/nuon/runner/env.extra << 'ENVVARS'
+                      ${RunnerEnvVars}
+                      ENVVARS
+                  - ""
+                - |
+                  get_tag() {
+                    iid=$(ec2-metadata -i | awk '{print $2}')
+                    aws ec2 describe-tags --filters "Name=resource-id,Values=$iid" "Name=key,Values=$1" --query 'Tags[0].Value' --output text
+                  }
+                  RUNNER_ID=$(get_tag nuon_runner_id)
+                  RUNNER_API_URL=$(get_tag nuon_runner_api_url)
+                  AWS_REGION=$(ec2-metadata -R | awk '{print $2}')
+                  install -d -m 0755 /usr/local/bin
+                  cat > /usr/local/bin/docker-credential-ecr-login << 'HELPER'
+                  #!/bin/bash
+                  case "$1" in
+                    get)
+                      read -r server
+                      region=$(printf '%s' "$server" | cut -d. -f4)
+                      pass=$(aws ecr get-login-password --region "$region")
+                      printf '{"ServerURL":"%s","Username":"AWS","Secret":"%s"}\n' "$server" "$pass"
+                      ;;
+                  esac
+                  exit 0
+                  HELPER
+                  chmod 755 /usr/local/bin/docker-credential-ecr-login
+                  IMAGE="
+                - Ref: RunnerImage
+                - |
+                  "
+                  IMAGE=$(printf '%s' "$IMAGE" | tr -d '\n')
+                  host=${IMAGE%%/*}
+                  creds="{\"credHelpers\":{\"$host\":\"ecr-login\"}}"
+                  mkdir -p /root/.docker /opt/nuon/runner/.docker
+                  printf '%s\n' "$creds" > /root/.docker/config.json
+                  printf '%s\n' "$creds" > /opt/nuon/runner/.docker/config.json
+                  docker pull "$IMAGE"
+                  docker create --name nuon-runner-bin "$IMAGE"
+                  docker cp nuon-runner-bin:/bin/runner /opt/nuon/runner/bin/runner
+                  docker rm nuon-runner-bin
+                  chmod 755 /opt/nuon/runner/bin/runner
+                  cat > /opt/nuon/runner/env << EOF
+                  RUNNER_ID=$RUNNER_ID
+                  RUNNER_API_URL=$RUNNER_API_URL
+                  RUNNER_AUTH_METHOD=iid
+                  AWS_REGION=$AWS_REGION
+                  HOST_IP=$(curl -fsS https://checkip.amazonaws.com)
+                  EOF
+                  if [ -f /opt/nuon/runner/env.extra ]; then sed 's/^export //' /opt/nuon/runner/env.extra >> /opt/nuon/runner/env; fi
+                  chown -R runner:runner /opt/nuon/runner
+                  token_ok=0
+                  for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
+                    if sudo -u runner env RUNNER_ID="$RUNNER_ID" RUNNER_API_URL="$RUNNER_API_URL" RUNNER_AUTH_METHOD=iid /opt/nuon/runner/bin/runner mng fetch-token; then
+                      token_ok=1
+                      break
+                    fi
+                    sleep 15
+                  done
+                  cat > /etc/systemd/system/nuon-runner-mng.service << 'UNIT'
+                  [Unit]
+                  Description=Nuon Runner Mng Service
+                  [Service]
+                  User=runner
+                  EnvironmentFile=/opt/nuon/runner/env
+                  ExecStart=/opt/nuon/runner/bin/runner mng
+                  Restart=always
+                  RestartSec=3
+                  [Install]
+                  WantedBy=default.target
+                  UNIT
+                  systemctl daemon-reload
+                  if [ "$token_ok" = 1 ]; then
+                    systemctl enable --now nuon-runner-mng
+                  fi
+                  for _ in 1 2 3 4 5 6; do
+                    systemctl is-active --quiet nuon-runner-mng && break
+                    sleep 10
+                  done
+                  if systemctl is-active --quiet nuon-runner-mng; then
+                    kill "$SHUTDOWN_PID" || true
+                  fi
+
+Outputs:
+  ASG:
+    Value: !Ref RunnerAutoScalingGroup
+  RunnerInstanceRole:
+    Value: !Ref RunnerInstanceRole
+  RunnerInstanceRoleARN:
+    Value: !GetAtt RunnerInstanceRole.Arn
