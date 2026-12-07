@@ -205,11 +205,33 @@ Resources:
                   nohup bash -c 'sleep 900; /sbin/shutdown -h now "nuon marketplace bootstrap deadline"' >/dev/null 2>&1 &
                   SHUTDOWN_PID=$!
                   disown "$SHUTDOWN_PID" || true
-                  dnf install -y docker jq
+                  dnf install -y docker jq polkit
                   systemctl enable --now docker
                   id runner >/dev/null 2>&1 || useradd runner -G docker -d /opt/nuon/runner
                   usermod -a -G docker runner
                   mkdir -p /opt/nuon/runner/bin /var/log/nuon-runner-mng
+                  cat > /etc/polkit-1/rules.d/50-runner-manage-nuon-service.rules << 'RULES'
+                  polkit.addRule(function(action, subject) {
+                      if (action.id == "org.freedesktop.systemd1.reload-daemon" && subject.isInGroup("runner")) {
+                          return polkit.Result.YES;
+                      }
+                  });
+                  polkit.addRule(function(action, subject) {
+                      if (action.id == "org.freedesktop.systemd1.manage-units" && action.lookup("unit") == "nuon-runner.service" && subject.isInGroup("runner")) {
+                          return polkit.Result.YES;
+                      }
+                  });
+                  RULES
+                  cat > /etc/polkit-1/rules.d/10-runner-shutdown.rules << 'RULES'
+                  polkit.addRule(function(action, subject) {
+                      if ((action.id.includes("org.freedesktop.login1.power") || action.id.includes("org.freedesktop.login1.reboot") || action.id.includes("org.freedesktop.login1.set-reboot-")) && subject.isInGroup("runner")) {
+                          return polkit.Result.YES;
+                      }
+                  });
+                  RULES
+                  systemctl restart polkit.service
+                  touch /etc/systemd/system/nuon-runner.service
+                  chown runner:runner /etc/systemd/system/nuon-runner.service
                 - !If
                   - HasRunnerEnvVars
                   - Fn::Sub: |
