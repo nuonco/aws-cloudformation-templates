@@ -39,6 +39,49 @@ Parameters:
     Default: 100
     MinValue: 30
     MaxValue: 200
+  EnableTelemetryIngress:
+    Type: String
+    Description: >-
+      Create a private OTLP HTTP endpoint for the runner. Nuon passes "true" when the VPC template outputs
+      VpcIpv4PrefixListId (VPC templates v0.5.0 and later); the default keeps older VPC templates launchable.
+    Default: "false"
+    AllowedValues:
+      - "true"
+      - "false"
+  VpcId:
+    Type: String
+    Description: VPC containing the runner and telemetry endpoint. Required when telemetry ingress is enabled.
+    Default: ""
+  TelemetrySourcePrefixListId:
+    Type: String
+    Description: IPv4 prefix list allowed to send telemetry. Required when telemetry ingress is enabled.
+    Default: ""
+
+Rules:
+  TelemetryIngressRequiresVpcId:
+    RuleCondition:
+      Fn::Equals:
+        - Ref: EnableTelemetryIngress
+        - "true"
+    Assertions:
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: VpcId
+                - ""
+        AssertDescription: VpcId must be provided when telemetry ingress is enabled.
+  TelemetryIngressRequiresSourcePrefixList:
+    RuleCondition:
+      Fn::Equals:
+        - Ref: EnableTelemetryIngress
+        - "true"
+    Assertions:
+      - Assert:
+          Fn::Not:
+            - Fn::Equals:
+                - Ref: TelemetrySourcePrefixListId
+                - ""
+        AssertDescription: TelemetrySourcePrefixListId must be provided when telemetry ingress is enabled.
 
 Mappings:
   # Filled with the AMIs built from images/runner-ami in nuonco/nuon. An empty AmiId falls back to dnf at boot.
@@ -134,6 +177,10 @@ Conditions:
     Fn::Or:
       - Condition: HasRunnerAmiId
       - Condition: HasRegionAmi
+  TelemetryIngressEnabled:
+    Fn::Equals:
+      - Ref: EnableTelemetryIngress
+      - "true"
 
 Resources:
   RunnerAutoScalingGroup:
@@ -148,12 +195,78 @@ Resources:
         Version: !GetAtt RunnerLaunchTemplate.LatestVersionNumber
       MaxSize: "1"
       MinSize: "1"
+      TargetGroupARNs:
+        Fn::If:
+          - TelemetryIngressEnabled
+          - - Ref: TelemetryTargetGroup
+          - Ref: AWS::NoValue
       VPCZoneIdentifier:
         - !Ref SubnetId
       Tags:
         - Key: Name
           Value: !Sub "${RunnerId}-runner"
           PropagateAtLaunch: false
+
+  TelemetryLoadBalancerSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: TelemetryIngressEnabled
+    Properties:
+      GroupDescription: Access to the private runner OTLP endpoint
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 4318
+          ToPort: 4318
+          SourcePrefixListId: !Ref TelemetrySourcePrefixListId
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 4318
+          ToPort: 4318
+          DestinationSecurityGroupId: !Ref RunnerEgressGroupId
+
+  TelemetryRunnerIngress:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: TelemetryIngressEnabled
+    Properties:
+      GroupId: !Ref RunnerEgressGroupId
+      IpProtocol: tcp
+      FromPort: 4318
+      ToPort: 4318
+      SourceSecurityGroupId: !Ref TelemetryLoadBalancerSecurityGroup
+
+  TelemetryLoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Condition: TelemetryIngressEnabled
+    Properties:
+      Scheme: internal
+      Type: network
+      Subnets:
+        - !Ref SubnetId
+      SecurityGroups:
+        - !Ref TelemetryLoadBalancerSecurityGroup
+
+  TelemetryTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Condition: TelemetryIngressEnabled
+    Properties:
+      Port: 4318
+      Protocol: TCP
+      TargetType: instance
+      VpcId: !Ref VpcId
+      HealthCheckEnabled: true
+      HealthCheckProtocol: TCP
+      HealthCheckPort: "4318"
+
+  TelemetryListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: TelemetryIngressEnabled
+    Properties:
+      LoadBalancerArn: !Ref TelemetryLoadBalancer
+      Port: 4318
+      Protocol: TCP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TelemetryTargetGroup
 
   RunnerInstanceProfile:
     Type: AWS::IAM::InstanceProfile
@@ -311,20 +424,21 @@ Resources:
                 - !If
                   - UsePrebakedAmi
                   - |
-                    for bin in docker jq pkcheck; do
+                    for bin in docker jq pkcheck /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl; do
                       command -v "$bin" >/dev/null || { echo "runner AMI is missing $bin" >&2; exit 1; }
                     done
                   - |
-                    dnf install -y docker jq polkit
+                    dnf install -y docker jq polkit amazon-cloudwatch-agent
                 - |
                   systemctl enable --now docker
                   mkdir -p /opt/nuon/runner/bin /opt/nuon/boot/aws
                 - !If
                   - HasRunnerEnvVars
-                  - Fn::Sub: |
-                      cat >> /opt/nuon/runner/env.extra << 'ENVVARS'
-                      ${RunnerEnvVars}
-                      ENVVARS
+                  - Fn::Join:
+                      - ""
+                      - - "cat >> /opt/nuon/runner/env.extra << 'ENVVARS'\n"
+                        - !Ref RunnerEnvVars
+                        - "\nENVVARS\n"
                   - ""
                 - |
                   install -d -m 0755 /usr/local/bin
@@ -368,3 +482,10 @@ Outputs:
     Value: !Ref RunnerInstanceRole
   RunnerInstanceRoleARN:
     Value: !GetAtt RunnerInstanceRole.Arn
+  TelemetryEndpoint:
+    Description: Private plaintext OTLP HTTP endpoint, or an empty string when telemetry ingress is disabled.
+    Value:
+      Fn::If:
+        - TelemetryIngressEnabled
+        - Fn::Sub: http://${TelemetryLoadBalancer.DNSName}:4318
+        - ""
