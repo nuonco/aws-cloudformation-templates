@@ -39,6 +39,16 @@ Parameters:
     Default: 100
     MinValue: 30
     MaxValue: 200
+  InstallTagKey:
+    Type: String
+    Description: Tag key that carries the install ID on runner resources.
+    Default: install.nuon.co/id
+    AllowedPattern: "^[A-Za-z0-9_./-]{1,128}$"
+  RunnerIdTagKey:
+    Type: String
+    Description: Tag key that carries the runner ID on runner resources.
+    Default: runner.nuon.co/id
+    AllowedPattern: "^[A-Za-z0-9_./-]{1,128}$"
 
 Mappings:
   # Filled with the AMIs built from images/runner-ami in nuonco/nuon. An empty AmiId falls back to dnf at boot.
@@ -232,9 +242,9 @@ Resources:
                   - ecr:GetDownloadUrlForLayer
                 Resource: "*"
       Tags:
-        - Key: runner.nuon.co/id
+        - Key: !Ref RunnerIdTagKey
           Value: !Ref RunnerId
-        - Key: install.nuon.co/id
+        - Key: !Ref InstallTagKey
           Value: !Ref InstallId
 
   RunnerInstanceRoleSelfLifecyclePolicy:
@@ -292,11 +302,11 @@ Resources:
                 Value: !Sub "${RunnerId}-runner-instance"
               - Key: nuon_runner_id
                 Value: !Ref RunnerId
-              - Key: runner.nuon.co/id
+              - Key: !Ref RunnerIdTagKey
                 Value: !Ref RunnerId
               - Key: nuon_runner_api_url
                 Value: !Ref RunnerApiUrl
-              - Key: install.nuon.co/id
+              - Key: !Ref InstallTagKey
                 Value: !Ref InstallId
         UserData:
           Fn::Base64:
