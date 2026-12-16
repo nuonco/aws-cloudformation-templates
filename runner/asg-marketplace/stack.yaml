@@ -1,0 +1,370 @@
+Description: >-
+  Nuon runner for an AWS Marketplace install. One template for every buyer: install
+  identity arrives as stack parameters, and the instance pulls its image from the
+  registry named by RunnerImage and copies its init script and binary out of it
+  instead of downloading them.
+
+Parameters:
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+  RunnerEgressGroupId:
+    Type: AWS::EC2::SecurityGroup::Id
+  InstallId:
+    Type: String
+    AllowedPattern: "^[a-z0-9-]{1,64}$"
+  RunnerId:
+    Type: String
+    AllowedPattern: "^[a-z0-9-]{1,64}$"
+  RunnerApiUrl:
+    Type: String
+  RunnerImage:
+    Type: String
+    Description: Runner image that contains the runner binary at /bin/runner and the boot script at /opt/nuon/boot/aws/init.sh.
+    AllowedPattern: "^.+\\.dkr\\.ecr\\..+\\.amazonaws\\.com/.+:.+$"
+  RunnerAmiId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^(ami-[0-9a-f]{8,17})?$"
+    Description: >-
+      Pre-baked runner AMI with docker, jq and polkit installed. Overrides RunnerAmiRegionMap. When neither
+      names an AMI, the instance starts from the latest Amazon Linux 2023 AMI and installs them with dnf.
+  RunnerEnvVars:
+    Type: String
+    Default: ""
+  InstanceType:
+    Type: String
+    Default: t3.medium
+  RootVolumeSize:
+    Type: Number
+    Default: 100
+    MinValue: 30
+    MaxValue: 200
+
+Mappings:
+  # Filled with the AMIs built from images/runner-ami in nuonco/nuon. An empty AmiId falls back to dnf at boot.
+  RunnerAmiRegionMap:
+    af-south-1:
+      AmiId: ""
+    ap-east-1:
+      AmiId: ""
+    ap-east-2:
+      AmiId: ""
+    ap-northeast-1:
+      AmiId: ""
+    ap-northeast-2:
+      AmiId: ""
+    ap-northeast-3:
+      AmiId: ""
+    ap-south-1:
+      AmiId: ""
+    ap-south-2:
+      AmiId: ""
+    ap-southeast-1:
+      AmiId: ""
+    ap-southeast-2:
+      AmiId: ""
+    ap-southeast-3:
+      AmiId: ""
+    ap-southeast-4:
+      AmiId: ""
+    ap-southeast-5:
+      AmiId: ""
+    ap-southeast-6:
+      AmiId: ""
+    ap-southeast-7:
+      AmiId: ""
+    ca-central-1:
+      AmiId: ""
+    ca-west-1:
+      AmiId: ""
+    eu-central-1:
+      AmiId: ""
+    eu-central-2:
+      AmiId: ""
+    eu-north-1:
+      AmiId: ""
+    eu-south-1:
+      AmiId: ""
+    eu-south-2:
+      AmiId: ""
+    eu-west-1:
+      AmiId: ""
+    eu-west-2:
+      AmiId: ""
+    eu-west-3:
+      AmiId: ""
+    il-central-1:
+      AmiId: ""
+    me-central-1:
+      AmiId: ""
+    me-south-1:
+      AmiId: ""
+    mx-central-1:
+      AmiId: ""
+    sa-east-1:
+      AmiId: ""
+    sa-west-1:
+      AmiId: ""
+    us-east-1:
+      AmiId: ""
+    us-east-2:
+      AmiId: ""
+    us-west-1:
+      AmiId: ""
+    us-west-2:
+      AmiId: ""
+
+Conditions:
+  HasRunnerEnvVars:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: RunnerEnvVars
+          - ""
+  HasRunnerAmiId:
+    Fn::Not:
+      - Fn::Equals:
+          - Ref: RunnerAmiId
+          - ""
+  HasRegionAmi:
+    Fn::Not:
+      - Fn::Equals:
+          - Fn::FindInMap: [RunnerAmiRegionMap, !Ref "AWS::Region", AmiId]
+          - ""
+  UsePrebakedAmi:
+    Fn::Or:
+      - Condition: HasRunnerAmiId
+      - Condition: HasRegionAmi
+
+Resources:
+  RunnerAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    UpdatePolicy:
+      AutoScalingRollingUpdate:
+        MaxBatchSize: 1
+        MinInstancesInService: 0
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref RunnerLaunchTemplate
+        Version: !GetAtt RunnerLaunchTemplate.LatestVersionNumber
+      MaxSize: "1"
+      MinSize: "1"
+      VPCZoneIdentifier:
+        - !Ref SubnetId
+      Tags:
+        - Key: Name
+          Value: !Sub "${RunnerId}-runner"
+          PropagateAtLaunch: false
+
+  RunnerInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      InstanceProfileName: !Sub "${AWS::StackName}--runner-profile"
+      Roles:
+        - !Ref RunnerInstanceRole
+
+  RunnerInstanceRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${RunnerId}-runner-instance"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      Policies:
+        - PolicyName: RunnerInstanceAssumeRolePolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: AssumeInstallScopedRoles
+                Effect: Allow
+                Action:
+                  - sts:AssumeRole
+                  - sts:TagSession
+                Resource: !Sub "arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${InstallId}-*"
+        - PolicyName: RunnerInstanceLogsPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteOwnLogGroup
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                  - logs:DescribeLogStreams
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:runner-${RunnerId}"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:runner-${RunnerId}:*"
+              - Sid: DenyLogDeletion
+                Effect: Deny
+                Action:
+                  - logs:DeleteLogGroup
+                  - logs:DeleteLogStream
+                  - logs:DeleteRetentionPolicy
+                Resource: "*"
+        - PolicyName: RunnerInstanceReadPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # DescribeTags and the autoscaling reads accept no resource ARN.
+              - Effect: Allow
+                Action:
+                  - ec2:DescribeTags
+                  - autoscaling:DescribeAutoScalingGroups
+                  - autoscaling:DescribeAutoScalingInstances
+                Resource: "*"
+        - PolicyName: RunnerImagePull
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: "*"
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                Resource: "*"
+      Tags:
+        - Key: runner.nuon.co/id
+          Value: !Ref RunnerId
+        - Key: install.nuon.co/id
+          Value: !Ref InstallId
+
+  RunnerInstanceRoleSelfLifecyclePolicy:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub "${RunnerId}-runner-self-lifecycle"
+      Roles:
+        - !Ref RunnerInstanceRole
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Action:
+              - autoscaling:StartInstanceRefresh
+              - autoscaling:DescribeInstanceRefreshes
+            Resource: !Sub "arn:${AWS::Partition}:autoscaling:${AWS::Region}:${AWS::AccountId}:autoScalingGroup:*:autoScalingGroupName/${RunnerAutoScalingGroup}"
+
+  RunnerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: !Sub "${AWS::StackName}-runner"
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpTokens: required
+          HttpEndpoint: enabled
+        ImageId:
+          Fn::If:
+            - HasRunnerAmiId
+            - !Ref RunnerAmiId
+            - Fn::If:
+                - HasRegionAmi
+                - Fn::FindInMap: [RunnerAmiRegionMap, !Ref "AWS::Region", AmiId]
+                - "{{resolve:ssm:/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64}}"
+        InstanceType: !Ref InstanceType
+        IamInstanceProfile:
+          Name: !Ref RunnerInstanceProfile
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs:
+              VolumeSize: !Ref RootVolumeSize
+              VolumeType: gp3
+              DeleteOnTermination: true
+              Encrypted: true
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: false
+            DeleteOnTermination: true
+            Groups:
+              - !Ref RunnerEgressGroupId
+            SubnetId: !Ref SubnetId
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - Key: Name
+                Value: !Sub "${RunnerId}-runner-instance"
+              - Key: nuon_runner_id
+                Value: !Ref RunnerId
+              - Key: runner.nuon.co/id
+                Value: !Ref RunnerId
+              - Key: nuon_runner_api_url
+                Value: !Ref RunnerApiUrl
+              - Key: install.nuon.co/id
+                Value: !Ref InstallId
+        UserData:
+          Fn::Base64:
+            Fn::Join:
+              - ""
+              - - |
+                  #!/bin/bash
+                  set -euxo pipefail
+                  nohup bash -c 'sleep 900; /sbin/shutdown -h now "nuon marketplace bootstrap deadline"' >/dev/null 2>&1 &
+                  SHUTDOWN_PID=$!
+                  disown "$SHUTDOWN_PID" || true
+                - !If
+                  - UsePrebakedAmi
+                  - |
+                    for bin in docker jq pkcheck; do
+                      command -v "$bin" >/dev/null || { echo "runner AMI is missing $bin" >&2; exit 1; }
+                    done
+                  - |
+                    dnf install -y docker jq polkit
+                - |
+                  systemctl enable --now docker
+                  mkdir -p /opt/nuon/runner/bin /opt/nuon/boot/aws
+                - !If
+                  - HasRunnerEnvVars
+                  - Fn::Sub: |
+                      cat >> /opt/nuon/runner/env.extra << 'ENVVARS'
+                      ${RunnerEnvVars}
+                      ENVVARS
+                  - ""
+                - |
+                  install -d -m 0755 /usr/local/bin
+                  cat > /usr/local/bin/docker-credential-ecr-login << 'HELPER'
+                  #!/bin/bash
+                  case "$1" in
+                    get)
+                      read -r server
+                      region=$(printf '%s' "$server" | cut -d. -f4)
+                      pass=$(aws ecr get-login-password --region "$region")
+                      printf '{"ServerURL":"%s","Username":"AWS","Secret":"%s"}\n' "$server" "$pass"
+                      ;;
+                  esac
+                  exit 0
+                  HELPER
+                  chmod 755 /usr/local/bin/docker-credential-ecr-login
+                  IMAGE="
+                - Ref: RunnerImage
+                - |
+                  "
+                  IMAGE=$(printf '%s' "$IMAGE" | tr -d '\n')
+                  mkdir -p /root/.docker
+                  printf '{"credHelpers":{"%s":"ecr-login"}}\n' "${IMAGE%%/*}" > /root/.docker/config.json
+                  for attempt in 1 2 3 4 5; do
+                    docker pull "$IMAGE" && break
+                    [ "$attempt" = 5 ] && exit 1
+                    sleep 10
+                  done
+                  docker rm -f nuon-runner-boot >/dev/null 2>&1 || true
+                  docker create --name nuon-runner-boot "$IMAGE"
+                  docker cp nuon-runner-boot:/bin/runner /opt/nuon/runner/bin/runner
+                  docker cp nuon-runner-boot:/opt/nuon/boot/aws/init.sh /opt/nuon/boot/aws/init.sh
+                  docker rm nuon-runner-boot
+                  chmod 755 /opt/nuon/runner/bin/runner /opt/nuon/boot/aws/init.sh
+                  NUON_BOOT_SHUTDOWN_PID="$SHUTDOWN_PID" /opt/nuon/boot/aws/init.sh
+
+Outputs:
+  ASG:
+    Value: !Ref RunnerAutoScalingGroup
+  RunnerInstanceRole:
+    Value: !Ref RunnerInstanceRole
+  RunnerInstanceRoleARN:
+    Value: !GetAtt RunnerInstanceRole.Arn
