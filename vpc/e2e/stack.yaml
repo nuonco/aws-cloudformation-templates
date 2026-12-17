@@ -1,0 +1,1373 @@
+Description: >-
+  Deploys the install VPC and its public, private, pod, runner, RDS, published-app Lambda and Lambda MicroVM egress
+  subnets, gateways, endpoints, and network controls.
+
+Parameters:
+  NuonInstallID:
+    Description: The Nuon Install ID; prefixed to resource names.
+    Type: String
+
+  NuonOrgID:
+    Description: The Nuon Org ID. Used in tags.
+    Type: String
+
+  NuonAppID:
+    Description: The Nuon Install ID. Used in tags.
+    Type: String
+
+  VpcCIDR:
+    Description: Please enter the IP range (CIDR notation) for this VPC.
+    Type: String
+    Default: 10.0.0.0/16
+
+  PublicSubnet1CIDR:
+    Description: Please enter the IP range (CIDR notation) for the public subnet in the first Availability Zone
+    Type: String
+    Default: 10.0.0.0/24
+
+  PublicSubnet2CIDR:
+    Description: Please enter the IP range (CIDR notation) for the public subnet in the second Availability Zone
+    Type: String
+    Default: 10.0.1.0/24
+
+  PublicSubnet3CIDR:
+    Description: Please enter the IP range (CIDR notation) for the public subnet in the third Availability Zone. Set to an empty string to skip it.
+    Type: String
+    Default: 10.0.2.0/24
+
+  # a dedicated private subnet for the runner
+  RunnerSubnetCIDR:
+    Description: Please enter the IP range (CIDR notation) for the dedicated private subnet for the runner.
+    Type: String
+    Default: 10.0.20.0/24
+
+  PrivateSubnet1CIDR:
+    Description: Please enter the IP range (CIDR notation) for the private subnet in the first Availability Zone
+    Type: String
+    Default: 10.0.10.0/24
+
+  PrivateSubnet2CIDR:
+    Description: Please enter the IP range (CIDR notation) for the private subnet in the second Availability Zone
+    Type: String
+    Default: 10.0.11.0/24
+
+  PrivateSubnet3CIDR:
+    Description: Please enter the IP range (CIDR notation) for the private subnet in the third Availability Zone. Set to an empty string to skip it.
+    Type: String
+    Default: 10.0.12.0/24
+
+  # Pod subnets must sit in a VPC range, so they come from the unused part of VpcCIDR. AWS recommends
+  # a secondary range from 100.64.0.0/10 (CG-NAT) for a VPC without room, but the install's ingress
+  # rules allow only VpcCIDR, so that is not supported yet. See the README.
+  # On the default VpcCIDR, each exists while its CIDR is set, whatever PodSubnets says (see the README).
+  PodSubnet1CIDR:
+    Description: Please enter the IP range (CIDR notation) for the pod subnet in the first Availability Zone. Set to an empty string to skip it. Changing it replaces the subnet, so drain it first (see the README).
+    Type: String
+    Default: 10.0.32.0/20
+
+  PodSubnet2CIDR:
+    Description: Please enter the IP range (CIDR notation) for the pod subnet in the second Availability Zone. Set to an empty string to skip it. Changing it replaces the subnet, so drain it first (see the README).
+    Type: String
+    Default: 10.0.48.0/20
+
+  PodSubnet3CIDR:
+    Description: Please enter the IP range (CIDR notation) for the pod subnet in the third Availability Zone. Set to an empty string to skip it, for example when the VPC has no third private subnet. Changing it replaces the subnet, so drain it first (see the README).
+    Type: String
+    Default: 10.0.64.0/20
+
+  PodSubnets:
+    Description: The sandbox turns the pod subnets on after the stack update. On a VpcCIDR other than 10.0.0.0/16, none creates no pod subnets and enabled creates them. standby creates them and tells the sandbox to keep them off (see the README).
+    Type: String
+    Default: none
+    AllowedValues:
+      - none
+      - standby
+      - enabled
+
+  RdsSubnet1CidrBlock:
+    Description: CIDR block for the first RDS subnet
+    Type: String
+    Default: 10.0.13.0/24
+
+  RdsSubnet2CidrBlock:
+    Description: CIDR block for the second RDS subnet
+    Type: String
+    Default: 10.0.14.0/24
+
+  RdsSubnet3CidrBlock:
+    Description: CIDR block for the third RDS subnet
+    Type: String
+    Default: 10.0.15.0/24
+
+  RdsSubnetAz1Index:
+    Description: AZ index for the first RDS subnet
+    Type: Number
+    Default: 0
+
+  RdsSubnetAz2Index:
+    Description: AZ index for the second RDS subnet
+    Type: Number
+    Default: 1
+
+  RdsSubnetAz3Index:
+    Description: AZ index for the third RDS subnet
+    Type: Number
+    Default: 2
+
+  LambdaSubnet1CidrBlock:
+    Description: CIDR block for the first Lambda subnet
+    Type: String
+    Default: 10.0.16.0/24
+
+  LambdaSubnet2CidrBlock:
+    Description: CIDR block for the second Lambda subnet
+    Type: String
+    Default: 10.0.17.0/24
+
+  LambdaSubnet3CidrBlock:
+    Description: CIDR block for the third Lambda subnet
+    Type: String
+    Default: 10.0.18.0/24
+
+  LambdaSubnetAz1Index:
+    Description: AZ index for the first Lambda subnet
+    Type: Number
+    Default: 0
+
+  LambdaSubnetAz2Index:
+    Description: AZ index for the second Lambda subnet
+    Type: Number
+    Default: 1
+
+  LambdaSubnetAz3Index:
+    Description: AZ index for the third Lambda subnet
+    Type: Number
+    Default: 2
+
+  MicrovmEgress:
+    Description: enabled creates the subnets that Lambda MicroVM drafts leave through, so they reach the internet through the Lambda NAT gateway and nothing inside the VPC. The install stack's microvm_egress stack connects the MicroVMs to them.
+    Type: String
+    Default: none
+    AllowedValues:
+      - none
+      - enabled
+
+  MicrovmSubnet1CIDR:
+    Description: CIDR block for the first MicroVM egress subnet
+    Type: String
+    Default: 10.0.80.0/22
+
+  MicrovmSubnet2CIDR:
+    Description: CIDR block for the second MicroVM egress subnet
+    Type: String
+    Default: 10.0.84.0/22
+
+  MicrovmSubnet3CIDR:
+    Description: CIDR block for the third MicroVM egress subnet
+    Type: String
+    Default: 10.0.88.0/22
+
+Conditions:
+  CreatePublicSubnet3: !Not [!Equals ["", !Ref "PublicSubnet3CIDR"]]
+  CreatePrivateSubnet3: !Not [!Equals ["", !Ref "PrivateSubnet3CIDR"]]
+  StandbyPodSubnets: !Equals ["standby", !Ref "PodSubnets"]
+  SandboxPodSubnets: !Equals ["none", !Ref "PodSubnets"]
+  CreatePodSubnets: !Or
+    - !Not [!Condition SandboxPodSubnets]
+    - !Equals ["10.0.0.0/16", !Ref "VpcCIDR"]
+  CreatePodSubnet1: !And
+    - !Condition CreatePodSubnets
+    - !Not [!Equals ["", !Ref "PodSubnet1CIDR"]]
+  CreatePodSubnet2: !And
+    - !Condition CreatePodSubnets
+    - !Not [!Equals ["", !Ref "PodSubnet2CIDR"]]
+  # On the none path, the third pod subnet also needs the third private subnet, so a two-zone VPC gets none.
+  CreatePodSubnet3: !And
+    - !Condition CreatePodSubnets
+    - !Not [!Equals ["", !Ref "PodSubnet3CIDR"]]
+    - !Or
+      - !Not [!Condition SandboxPodSubnets]
+      - !Condition CreatePrivateSubnet3
+
+  CreateMicrovmEgress: !Equals ["enabled", !Ref "MicrovmEgress"]
+
+Resources:
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: !Ref VpcCIDR
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Ref NuonInstallID
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags:
+        - Key: Name
+          Value: !Ref NuonInstallID
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+  InternetGatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      InternetGatewayId: !Ref InternetGateway
+      VpcId: !Ref VPC
+
+  PublicSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Ref PublicSubnet1CIDR
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-public-subnet-az1
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "kubernetes.io/role/elb"
+          Value: "1"
+        - Key: "network.lovable.dev/domain"
+          Value: "public"
+        - Key: "visibility"
+          Value: "public"
+
+  PublicSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Ref PublicSubnet2CIDR
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-public-subnet-az2
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "kubernetes.io/role/elb"
+          Value: "1"
+        - Key: "network.lovable.dev/domain"
+          Value: "public"
+        - Key: "visibility"
+          Value: "public"
+
+  PublicSubnet3:
+    Type: AWS::EC2::Subnet
+    Condition: CreatePublicSubnet3
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [2, !GetAZs ""]
+      CidrBlock: !Ref PublicSubnet3CIDR
+      MapPublicIpOnLaunch: true
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-public-subnet-az3
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "kubernetes.io/role/elb"
+          Value: "1"
+        - Key: "network.lovable.dev/domain"
+          Value: "public"
+        - Key: "visibility"
+          Value: "public"
+
+  RunnerSubnet:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Ref RunnerSubnetCIDR
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-private-runner-subnet-az1
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "network.lovable.dev/domain"
+          Value: "runner"
+        - Key: "visibility"
+          Value: "private"
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Ref PrivateSubnet1CIDR
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-private-subnet-az1
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "kubernetes.io/role/internal-elb"
+          Value: "1"
+        - Key: "network.lovable.dev/domain"
+          Value: "internal"
+        - Key: "visibility"
+          Value: "private"
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Ref PrivateSubnet2CIDR
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-private-subnet-az2
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "kubernetes.io/role/internal-elb"
+          Value: "1"
+        - Key: "network.lovable.dev/domain"
+          Value: "internal"
+        - Key: "visibility"
+          Value: "private"
+
+  PrivateSubnet3:
+    Type: AWS::EC2::Subnet
+    Condition: CreatePrivateSubnet3
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [2, !GetAZs ""]
+      CidrBlock: !Ref PrivateSubnet3CIDR
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-private-subnet-az3
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "kubernetes.io/role/internal-elb"
+          Value: "1"
+        - Key: "network.lovable.dev/domain"
+          Value: "internal"
+        - Key: "visibility"
+          Value: "private"
+
+  # The stack never sets kubernetes.io/role/cni. The sandbox tags subnets marked cni-owner=sandbox after
+  # this stack's update completes, so a failed update rolls back before the VPC CNI uses a new subnet.
+  PodSubnet1:
+    Type: AWS::EC2::Subnet
+    Condition: CreatePodSubnet1
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      CidrBlock: !Ref PodSubnet1CIDR
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-pod-subnet-az1
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "network.lovable.dev/cni-owner"
+          Value: "sandbox"
+        - !If
+          - StandbyPodSubnets
+          - Key: "network.lovable.dev/cni-drain"
+            Value: "true"
+          - !Ref AWS::NoValue
+        - Key: "network.lovable.dev/domain"
+          Value: "pods"
+        - Key: "visibility"
+          Value: "private"
+
+  PodSubnet2:
+    Type: AWS::EC2::Subnet
+    Condition: CreatePodSubnet2
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      CidrBlock: !Ref PodSubnet2CIDR
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-pod-subnet-az2
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "network.lovable.dev/cni-owner"
+          Value: "sandbox"
+        - !If
+          - StandbyPodSubnets
+          - Key: "network.lovable.dev/cni-drain"
+            Value: "true"
+          - !Ref AWS::NoValue
+        - Key: "network.lovable.dev/domain"
+          Value: "pods"
+        - Key: "visibility"
+          Value: "private"
+
+  PodSubnet3:
+    Type: AWS::EC2::Subnet
+    Condition: CreatePodSubnet3
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [2, !GetAZs ""]
+      CidrBlock: !Ref PodSubnet3CIDR
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-pod-subnet-az3
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+        - Key: "network.lovable.dev/cni-owner"
+          Value: "sandbox"
+        - !If
+          - StandbyPodSubnets
+          - Key: "network.lovable.dev/cni-drain"
+            Value: "true"
+          - !Ref AWS::NoValue
+        - Key: "network.lovable.dev/domain"
+          Value: "pods"
+        - Key: "visibility"
+          Value: "private"
+
+  # NAT Gateway
+  NatGatewayEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatGatewayEIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags:
+        - Key: "Name"
+          Value: !Ref NuonInstallID
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+  # Route Tables: Public
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-public
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+  DefaultPublicRoute:
+    Type: AWS::EC2::Route
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet1
+
+  PublicSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet2
+
+  PublicSubnet3RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreatePublicSubnet3
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      SubnetId: !Ref PublicSubnet3
+
+  # Route Tables: Private
+  PrivateRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-private
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+  DefaultPrivateRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+
+  RunnerSubnetRouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref RunnerSubnet
+
+  PrivateSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet1
+
+  PrivateSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet2
+
+  PrivateSubnet3RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreatePrivateSubnet3
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PrivateSubnet3
+
+  PodSubnet1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreatePodSubnet1
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PodSubnet1
+
+  PodSubnet2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreatePodSubnet2
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PodSubnet2
+
+  PodSubnet3RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreatePodSubnet3
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable
+      SubnetId: !Ref PodSubnet3
+
+  # Security Group: no egress by default
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "${NuonInstallID} default security group"
+      VpcId: !Ref VPC
+      SecurityGroupIngress: []
+      SecurityGroupEgress: []
+      Tags:
+        - Key: Name
+          Value: !Sub ${NuonInstallID}-default-sg
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+  RdsSubnetAz1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref RdsSubnetAz1Index, !GetAZs ""]
+      CidrBlock: !Ref RdsSubnet1CidrBlock
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-rds-subnet-az1"
+        - Key: nuon/install_id
+          Value: !Ref NuonInstallID
+        - Key: nuon/app_id
+          Value: !Ref NuonAppID
+        - Key: nuon/org_id
+          Value: !Ref NuonOrgID
+        - Key: nuon/resource
+          Value: rds_subnet
+        - Key: nuon/rds_subnet
+          Value: "true"
+        - Key: nuon/managed_by
+          Value: cloudformation
+
+  RdsSubnetAz2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref RdsSubnetAz2Index, !GetAZs ""]
+      CidrBlock: !Ref RdsSubnet2CidrBlock
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-rds-subnet-az2"
+        - Key: nuon/install_id
+          Value: !Ref NuonInstallID
+        - Key: nuon/app_id
+          Value: !Ref NuonAppID
+        - Key: nuon/org_id
+          Value: !Ref NuonOrgID
+        - Key: nuon/resource
+          Value: rds_subnet
+        - Key: nuon/rds_subnet
+          Value: "true"
+        - Key: nuon/managed_by
+          Value: cloudformation
+
+  RdsSubnetAz3:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref RdsSubnetAz3Index, !GetAZs ""]
+      CidrBlock: !Ref RdsSubnet3CidrBlock
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-rds-subnet-az3"
+        - Key: nuon/install_id
+          Value: !Ref NuonInstallID
+        - Key: nuon/app_id
+          Value: !Ref NuonAppID
+        - Key: nuon/org_id
+          Value: !Ref NuonOrgID
+        - Key: nuon/resource
+          Value: rds_subnet
+        - Key: nuon/rds_subnet
+          Value: "true"
+        - Key: nuon/managed_by
+          Value: cloudformation
+
+  RdsDbSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: !Sub "RDS subnet group for Nuon install ${NuonInstallID}"
+      SubnetIds:
+        - !Ref RdsSubnetAz1
+        - !Ref RdsSubnetAz2
+        - !Ref RdsSubnetAz3
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-rds-db-subnet-group"
+        - Key: nuon/install_id
+          Value: !Ref NuonInstallID
+        - Key: nuon/app_id
+          Value: !Ref NuonAppID
+        - Key: nuon/org_id
+          Value: !Ref NuonOrgID
+        - Key: nuon/resource
+          Value: rds_subnet_group
+        - Key: nuon/managed_by
+          Value: cloudformation
+
+  LambdaVpcEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "Lambda API endpoint ingress for Nuon install ${NuonInstallID}"
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 443
+          ToPort: 443
+          CidrIp: !Ref VpcCIDR
+          Description: HTTPS to the Lambda API from inside the VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda-endpoint"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  LambdaVpcEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      VpcEndpointType: Interface
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.lambda"
+      SubnetIds: !If
+        - CreatePrivateSubnet3
+        - [!Ref PrivateSubnet1, !Ref PrivateSubnet2, !Ref PrivateSubnet3]
+        - [!Ref PrivateSubnet1, !Ref PrivateSubnet2]
+      SecurityGroupIds:
+        - !Ref LambdaVpcEndpointSecurityGroup
+      PrivateDnsEnabled: true
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: "*"
+            Action: "*"
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:PrincipalAccount: !Ref AWS::AccountId
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda-endpoint"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  LambdaSubnetAz1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref LambdaSubnetAz1Index, !GetAZs ""]
+      CidrBlock: !Ref LambdaSubnet1CidrBlock
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda-subnet-az1"
+
+  LambdaSubnetAz2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref LambdaSubnetAz2Index, !GetAZs ""]
+      CidrBlock: !Ref LambdaSubnet2CidrBlock
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda-subnet-az2"
+
+  LambdaSubnetAz3:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref LambdaSubnetAz3Index, !GetAZs ""]
+      CidrBlock: !Ref LambdaSubnet3CidrBlock
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda-subnet-az3"
+
+  LambdaNatGatewayEIP:
+    Type: AWS::EC2::EIP
+    DependsOn: InternetGatewayAttachment
+    Properties:
+      Domain: vpc
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda-nat"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  LambdaNatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt LambdaNatGatewayEIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda-nat"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  LambdaRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  LambdaDefaultRoute:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref LambdaRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref LambdaNatGateway
+
+  LambdaSubnetAz1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref LambdaRouteTable
+      SubnetId: !Ref LambdaSubnetAz1
+
+  LambdaSubnetAz2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref LambdaRouteTable
+      SubnetId: !Ref LambdaSubnetAz2
+
+  LambdaSubnetAz3RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      RouteTableId: !Ref LambdaRouteTable
+      SubnetId: !Ref LambdaSubnetAz3
+
+  S3GatewayEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Properties:
+      VpcId: !Ref VPC
+      VpcEndpointType: Gateway
+      ServiceName: !Sub "com.amazonaws.${AWS::Region}.s3"
+      RouteTableIds:
+        - !Ref LambdaRouteTable
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-s3"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: !Sub "Published-app Lambda functions for Nuon install ${NuonInstallID}"
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+          Description: All outbound traffic
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-lambda"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  RdsNetworkAcl:
+    Type: AWS::EC2::NetworkAcl
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-rds"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  RdsAclDenyLambdaSubnet1:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref RdsNetworkAcl
+      RuleNumber: 100
+      Protocol: -1
+      RuleAction: deny
+      Egress: false
+      CidrBlock: !Ref LambdaSubnet1CidrBlock
+
+  RdsAclDenyLambdaSubnet2:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref RdsNetworkAcl
+      RuleNumber: 101
+      Protocol: -1
+      RuleAction: deny
+      Egress: false
+      CidrBlock: !Ref LambdaSubnet2CidrBlock
+
+  RdsAclDenyLambdaSubnet3:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref RdsNetworkAcl
+      RuleNumber: 102
+      Protocol: -1
+      RuleAction: deny
+      Egress: false
+      CidrBlock: !Ref LambdaSubnet3CidrBlock
+
+  RdsAclAllowIngress:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref RdsNetworkAcl
+      RuleNumber: 200
+      Protocol: -1
+      RuleAction: allow
+      Egress: false
+      CidrBlock: 0.0.0.0/0
+
+  RdsAclAllowEgress:
+    Type: AWS::EC2::NetworkAclEntry
+    Properties:
+      NetworkAclId: !Ref RdsNetworkAcl
+      RuleNumber: 100
+      Protocol: -1
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 0.0.0.0/0
+
+  RdsSubnet1AclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Properties:
+      SubnetId: !Ref RdsSubnetAz1
+      NetworkAclId: !Ref RdsNetworkAcl
+
+  RdsSubnet2AclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Properties:
+      SubnetId: !Ref RdsSubnetAz2
+      NetworkAclId: !Ref RdsNetworkAcl
+
+  RdsSubnet3AclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Properties:
+      SubnetId: !Ref RdsSubnetAz3
+      NetworkAclId: !Ref RdsNetworkAcl
+
+  # Lambda MicroVM drafts leave through these subnets to the internet, through a NAT gateway in this VPC. The ACL
+  # denies the VPC; rules 100 to 109 are left for the nlb component's HTTPS allows to an internal load balancer.
+  MicrovmSubnetAz1:
+    Type: AWS::EC2::Subnet
+    Condition: CreateMicrovmEgress
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref LambdaSubnetAz1Index, !GetAZs ""]
+      CidrBlock: !Ref MicrovmSubnet1CIDR
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-microvm-subnet-az1"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  MicrovmSubnetAz2:
+    Type: AWS::EC2::Subnet
+    Condition: CreateMicrovmEgress
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref LambdaSubnetAz2Index, !GetAZs ""]
+      CidrBlock: !Ref MicrovmSubnet2CIDR
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-microvm-subnet-az2"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  MicrovmSubnetAz3:
+    Type: AWS::EC2::Subnet
+    Condition: CreateMicrovmEgress
+    Properties:
+      VpcId: !Ref VPC
+      AvailabilityZone: !Select [!Ref LambdaSubnetAz3Index, !GetAZs ""]
+      CidrBlock: !Ref MicrovmSubnet3CIDR
+      MapPublicIpOnLaunch: false
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-microvm-subnet-az3"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  MicrovmRouteTable:
+    Type: AWS::EC2::RouteTable
+    Condition: CreateMicrovmEgress
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-microvm"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  MicrovmDefaultRoute:
+    Type: AWS::EC2::Route
+    Condition: CreateMicrovmEgress
+    Properties:
+      RouteTableId: !Ref MicrovmRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref LambdaNatGateway
+
+  MicrovmNetworkAcl:
+    Type: AWS::EC2::NetworkAcl
+    Condition: CreateMicrovmEgress
+    Properties:
+      VpcId: !Ref VPC
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-microvm"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  MicrovmAclDenyVpc:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 110
+      Protocol: -1
+      RuleAction: deny
+      Egress: true
+      CidrBlock: !Ref VpcCIDR
+
+  MicrovmAclDeny10:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 111
+      Protocol: -1
+      RuleAction: deny
+      Egress: true
+      CidrBlock: 10.0.0.0/8
+
+  MicrovmAclDeny172:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 112
+      Protocol: -1
+      RuleAction: deny
+      Egress: true
+      CidrBlock: 172.16.0.0/12
+
+  MicrovmAclDeny192:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 113
+      Protocol: -1
+      RuleAction: deny
+      Egress: true
+      CidrBlock: 192.168.0.0/16
+
+  MicrovmAclDenySharedAddressSpace:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 114
+      Protocol: -1
+      RuleAction: deny
+      Egress: true
+      CidrBlock: 100.64.0.0/10
+
+  MicrovmAclDenyLinkLocal:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 115
+      Protocol: -1
+      RuleAction: deny
+      Egress: true
+      CidrBlock: 169.254.0.0/16
+
+  MicrovmAclAllowEgress:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 200
+      Protocol: -1
+      RuleAction: allow
+      Egress: true
+      CidrBlock: 0.0.0.0/0
+
+  # The ACL is stateless: replies to the MicroVMs' own connections arrive on ephemeral ports. The security group has no
+  # ingress rule, so nothing can open a connection to a MicroVM.
+  MicrovmAclAllowReplyTcp:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 100
+      Protocol: 6
+      RuleAction: allow
+      Egress: false
+      CidrBlock: 0.0.0.0/0
+      PortRange:
+        From: 1024
+        To: 65535
+
+  MicrovmAclAllowReplyUdp:
+    Type: AWS::EC2::NetworkAclEntry
+    Condition: CreateMicrovmEgress
+    Properties:
+      NetworkAclId: !Ref MicrovmNetworkAcl
+      RuleNumber: 101
+      Protocol: 17
+      RuleAction: allow
+      Egress: false
+      CidrBlock: 0.0.0.0/0
+      PortRange:
+        From: 1024
+        To: 65535
+
+  MicrovmSubnetAz1RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateMicrovmEgress
+    Properties:
+      RouteTableId: !Ref MicrovmRouteTable
+      SubnetId: !Ref MicrovmSubnetAz1
+
+  MicrovmSubnetAz1AclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Condition: CreateMicrovmEgress
+    Properties:
+      SubnetId: !Ref MicrovmSubnetAz1
+      NetworkAclId: !Ref MicrovmNetworkAcl
+
+  MicrovmSubnetAz2RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateMicrovmEgress
+    Properties:
+      RouteTableId: !Ref MicrovmRouteTable
+      SubnetId: !Ref MicrovmSubnetAz2
+
+  MicrovmSubnetAz2AclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Condition: CreateMicrovmEgress
+    Properties:
+      SubnetId: !Ref MicrovmSubnetAz2
+      NetworkAclId: !Ref MicrovmNetworkAcl
+
+  MicrovmSubnetAz3RouteTableAssociation:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Condition: CreateMicrovmEgress
+    Properties:
+      RouteTableId: !Ref MicrovmRouteTable
+      SubnetId: !Ref MicrovmSubnetAz3
+
+  MicrovmSubnetAz3AclAssociation:
+    Type: AWS::EC2::SubnetNetworkAclAssociation
+    Condition: CreateMicrovmEgress
+    Properties:
+      SubnetId: !Ref MicrovmSubnetAz3
+      NetworkAclId: !Ref MicrovmNetworkAcl
+
+  MicrovmSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: CreateMicrovmEgress
+    Properties:
+      GroupDescription: !Sub "Lambda MicroVM draft egress for Nuon install ${NuonInstallID}"
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - IpProtocol: "-1"
+          CidrIp: 0.0.0.0/0
+          Description: All outbound traffic, limited by the subnet network ACL
+      Tags:
+        - Key: Name
+          Value: !Sub "${NuonInstallID}-microvm"
+        - Key: install.lovable.dev/id
+          Value: !Ref NuonInstallID
+        - Key: org.lovable.dev/id
+          Value: !Ref NuonOrgID
+        - Key: app.lovable.dev/id
+          Value: !Ref NuonAppID
+
+  VpcIpv4PrefixList:
+    Type: AWS::EC2::PrefixList
+    Properties:
+      PrefixListName: !Sub ${NuonInstallID}-vpc-ipv4
+      AddressFamily: IPv4
+      MaxEntries: 1
+      Entries:
+        - Cidr: !GetAtt VPC.CidrBlock
+      Tags:
+        - Key: "install.lovable.dev/id"
+          Value: !Ref NuonInstallID
+        - Key: "org.lovable.dev/id"
+          Value: !Ref NuonOrgID
+        - Key: "app.lovable.dev/id"
+          Value: !Ref NuonAppID
+
+Outputs:
+  VPC:
+    Description: The VPC.
+    Value: !Ref VPC
+
+  VpcIpv4PrefixListId:
+    Description: Prefix list containing this VPC's IPv4 CIDR.
+    Value: !Ref VpcIpv4PrefixList
+
+  CIDRBlock:
+    Description: The VPC's CIDR block.
+    Value: !GetAtt VPC.CidrBlock
+
+  PublicSubnets:
+    Description: A list of the public subnets.
+    Value: !If
+      - CreatePublicSubnet3
+      - !Join [",", [!Ref PublicSubnet1, !Ref PublicSubnet2, !Ref PublicSubnet3]]
+      - !Join [",", [!Ref PublicSubnet1, !Ref PublicSubnet2]]
+
+  PrivateSubnets:
+    Description: A list of the private subnets.
+    Value: !If
+      - CreatePrivateSubnet3
+      - !Join [",", [!Ref PrivateSubnet1, !Ref PrivateSubnet2, !Ref PrivateSubnet3]]
+      - !Join [",", [!Ref PrivateSubnet1, !Ref PrivateSubnet2]]
+
+  RunnerSubnet:
+    Description: The dedicated private subnet for the runner.
+    Value: !Ref RunnerSubnet
+
+  SecurityGroupId:
+    Description: The default security group ID (no egress by default).
+    Value: !Ref SecurityGroup
+
+  RdsSubnet1Id:
+    Description: The first RDS subnet ID.
+    Value: !Ref RdsSubnetAz1
+
+  RdsSubnet2Id:
+    Description: The second RDS subnet ID.
+    Value: !Ref RdsSubnetAz2
+
+  RdsSubnet3Id:
+    Description: The third RDS subnet ID.
+    Value: !Ref RdsSubnetAz3
+
+  RdsSubnetIds:
+    Description: Comma-separated RDS subnet IDs.
+    Value: !Join [",", [!Ref RdsSubnetAz1, !Ref RdsSubnetAz2, !Ref RdsSubnetAz3]]
+
+  RdsDBSubnetGroupName:
+    Description: RDS DB subnet group name.
+    Value: !Ref RdsDbSubnetGroup
+
+  LambdaVpcEndpointId:
+    Description: ID of the Lambda interface VPC endpoint.
+    Value: !Ref LambdaVpcEndpoint
+
+  LambdaSubnetIds:
+    Description: Comma-separated IDs of the Lambda subnets.
+    Value: !Join [",", [!Ref LambdaSubnetAz1, !Ref LambdaSubnetAz2, !Ref LambdaSubnetAz3]]
+
+  LambdaSecurityGroupId:
+    Description: ID of the security group for published-app functions.
+    Value: !Ref LambdaSecurityGroup
+
+  LambdaEgressIp:
+    Description: Public address for published-app function egress.
+    Value: !Ref LambdaNatGatewayEIP
+
+  MicrovmSubnetIds:
+    Description: Comma-separated IDs of the Lambda MicroVM egress subnets, empty unless MicrovmEgress is enabled.
+    Value: !If
+      - CreateMicrovmEgress
+      - !Join [",", [!Ref MicrovmSubnetAz1, !Ref MicrovmSubnetAz2, !Ref MicrovmSubnetAz3]]
+      - ""
+
+  MicrovmSecurityGroupId:
+    Description: ID of the Lambda MicroVM egress security group, empty unless MicrovmEgress is enabled.
+    Value: !If [CreateMicrovmEgress, !Ref MicrovmSecurityGroup, ""]
